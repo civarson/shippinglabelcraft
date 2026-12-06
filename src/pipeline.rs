@@ -352,6 +352,13 @@ pub fn process(page: &SourcePage, s: &Settings) -> Result<Output> {
         img.width(),
         img.height(),
     );
+    // Blank space around the content on the source, to keep its placement below.
+    let gaps = (
+        content.0 as f32,
+        img.width().saturating_sub(content.0 + content.2) as f32,
+        content.1 as f32,
+        img.height().saturating_sub(content.1 + content.3) as f32,
+    );
     let img = imageops::crop_imm(&img, content.0, content.1, content.2, content.3).to_image();
     m = m.then(Xf::translate(-(content.0 as f64), -(content.1 as f64)));
 
@@ -365,8 +372,12 @@ pub fn process(page: &SourcePage, s: &Settings) -> Result<Output> {
     if fw < tw / 2 && fh < th / 2 {
         notes.push("Content is much smaller than the label; check the crop".into());
     }
-    let ox = (tw - fw) / 2;
-    let oy = (th - fh) / 2;
+    // Any leftover space (the content's shape rarely matches the label exactly) is shared out
+    // the way the source had it: a label printed near the top of its page stays near the top
+    // instead of being centred with a band of white above it.
+    let share = |before: f32, after: f32| if before + after > 0.0 { before / (before + after) } else { 0.5 };
+    let ox = margin + ((aw.saturating_sub(fw)) as f32 * share(gaps.0, gaps.1)).round() as u32;
+    let oy = margin + ((ah.saturating_sub(fh)) as f32 * share(gaps.2, gaps.3)).round() as u32;
 
     m = m
         .then(Xf::scale(fw as f64 / img.width() as f64, fh as f64 / img.height() as f64))

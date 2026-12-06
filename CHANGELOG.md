@@ -3,6 +3,13 @@
 All notable changes to ShippingLabelCraft (called LabelCraft before 0.7.0). Each release on GitHub uses its section from this file
 as its release notes.
 
+## [0.7.1] - 2026-12-06
+
+### Fixed
+- Labels whose content is shorter than the label (common with 4 × 6 PDFs that leave the
+  bottom blank) were centred, leaving a band of white at the top. Spare space now goes
+  where the original had it, so a label printed near the top of its page stays at the top.
+
 ## [0.7.0] - 2026-11-24
 
 ### Changed
@@ -136,6 +143,7 @@ as its release notes.
 - First release: auto-crop, straighten and rotate shipping labels; redraw and verify every
   barcode; print directly to the PeriPage PB41 on Windows and macOS.
 
+[0.7.1]: https://github.com/civarson/shippinglabelcraft/releases/tag/v0.7.1
 [0.7.0]: https://github.com/civarson/shippinglabelcraft/releases/tag/v0.7.0
 [0.6.1]: https://github.com/civarson/shippinglabelcraft/releases/tag/v0.6.1
 [0.6.0]: https://github.com/civarson/shippinglabelcraft/releases/tag/v0.6.0
