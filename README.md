@@ -35,8 +35,9 @@ None of the downloads are code-signed, so your system warns the first time you o
    onto the printer's dot grid, so text edges land exactly on dots. Images get an adaptive
    black-and-white conversion that keeps faint text.
 4. **Regenerates every barcode** it can read (Code 128 / GS1-128 / USPS IMpb, PDF417,
-   MaxiCode, Data Matrix, QR, Aztec) with whole-dot bars. A new barcode is only used if it
-   scans back to exactly the same data; otherwise the original stays and the app says why.
+   MaxiCode, Data Matrix, QR, Aztec) with whole-dot bars. MaxiCodes are read hexagon by
+   hexagon and redrawn on whole dots. A new barcode is only used if it scans back to exactly
+   the same data; otherwise the original stays and the app says why.
 5. **Prints** through the printer's driver at its real resolution, or, for printers that
    speak ZPL or TSPL, optionally straight in their own language.
 

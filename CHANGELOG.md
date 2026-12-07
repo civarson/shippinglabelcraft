@@ -3,6 +3,17 @@
 All notable changes to ShippingLabelCraft (called LabelCraft before 0.7.0). Each release on GitHub uses its section from this file
 as its release notes.
 
+## [0.8.0] - 2026-12-06
+
+### Improved
+- **MaxiCode (UPS, FedEx) is now redrawn crisply.** The barcode library can't re-create
+  the MaxiCode modes carriers use, so these were kept as the original pixels, shrunk to the
+  printer's resolution and often uneven. ShippingLabelCraft now reads every hexagon off the
+  original and redraws it on whole printer dots, with every hexagon the same shape and
+  clean finder rings, then checks that the result scans back to exactly the same data.
+- **MaxiCodes crowded by other print are found.** They're now located by their bullseye,
+  so lines or text touching the symbol no longer hide it.
+
 ## [0.7.1] - 2026-12-06
 
 ### Fixed
@@ -143,6 +154,7 @@ as its release notes.
 - First release: auto-crop, straighten and rotate shipping labels; redraw and verify every
   barcode; print directly to the PeriPage PB41 on Windows and macOS.
 
+[0.8.0]: https://github.com/civarson/shippinglabelcraft/releases/tag/v0.8.0
 [0.7.1]: https://github.com/civarson/shippinglabelcraft/releases/tag/v0.7.1
 [0.7.0]: https://github.com/civarson/shippinglabelcraft/releases/tag/v0.7.0
 [0.6.1]: https://github.com/civarson/shippinglabelcraft/releases/tag/v0.6.1

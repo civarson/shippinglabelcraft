@@ -223,7 +223,111 @@ fn find_all(work: &GrayImage, ws: u32, bitmap: &GrayImage) -> Vec<Hit> {
             hits.push(h);
         }
     }
+    // MaxiCodes crowded by nearby print never form a clean blob: find them by their bullseye.
+    if !hits.iter().any(|h| h.b.format().symbology() == F::MaxiCode) {
+        let eyes = bullseyes(work);
+        if std::env::var_os("SHIPPINGLABELCRAFT_DEBUG").is_some() {
+            eprintln!("bullseyes: {eyes:?}");
+        }
+        for (cx, cy, x) in eyes {
+            let (w, h) = (30.0 * x, (32.0 * SQRT3_2 + TWO_SQRT3) * x);
+            let region = ((cx - 15.0 * x).max(0.0) as u32, (cy - h / 2.0 - x).max(0.0) as u32, (w + 2.0 * x) as u32, (h + 2.0 * x) as u32);
+            let found = maxi_candidates(work, region).into_iter().find_map(|(o, x)| read_maxi_at(work, o, x).map(|(b, _)| (b, o, x)));
+            if let Some((b, origin, x)) = found {
+                let pad = (4.0 * x).ceil();
+                let hit = Hit::new(b, (origin.0 - pad, origin.1 - pad));
+                let hr = bbox(&hit.quad, ws as f32, bw, bh);
+                if !known.iter().any(|k| overlap(*k, hr) > 0.5) {
+                    known.push(hr);
+                    hits.push(hit);
+                }
+            }
+        }
+    }
     hits
+}
+
+/// Centres (and module size X) of MaxiCode finder patterns: three dark rings around a light
+/// centre, which read as D L D L D [light] D L D L D across any line through the middle.
+fn bullseyes(img: &GrayImage) -> Vec<(f32, f32, f32)> {
+    let (w, h) = img.dimensions();
+    let dark = |x: u32, y: u32| img.get_pixel(x, y)[0] < 128;
+    // Run lengths along a line, as (is_dark, start, length).
+    let runs = |n: u32, at: &dyn Fn(u32) -> bool| {
+        let mut v: Vec<(bool, u32, u32)> = Vec::new();
+        for i in 0..n {
+            let d = at(i);
+            match v.last_mut() {
+                Some(r) if r.0 == d => r.2 += 1,
+                _ => v.push((d, i, 1)),
+            }
+        }
+        v
+    };
+    // Is this window of 11 runs a finder pattern? Returns (centre, span).
+    let check = |r: &[(bool, u32, u32)]| -> Option<(f32, f32)> {
+        if r.len() != 11 || !r[0].0 {
+            return None;
+        }
+        let dark_w: Vec<f32> = r.iter().step_by(2).map(|q| q.2 as f32).collect();
+        let mean = dark_w.iter().sum::<f32>() / 6.0;
+        if mean < 2.0 || dark_w.iter().any(|&d| d < mean * 0.5 || d > mean * 1.8) {
+            return None;
+        }
+        for (i, q) in r.iter().enumerate().filter(|(i, _)| i % 2 == 1) {
+            let l = q.2 as f32;
+            let ok = if i == 5 { (1.1..=3.2).contains(&(l / mean)) } else { (0.6..=2.0).contains(&(l / mean)) };
+            if !ok {
+                return None;
+            }
+        }
+        // Rings are concentric: the runs mirror each other around the centre.
+        if (0..5).any(|i| (r[i].2 as f32 - r[10 - i].2 as f32).abs() > mean * 0.6 + 1.0) {
+            return None;
+        }
+        let c = r[5].1 as f32 + r[5].2 as f32 / 2.0;
+        let span = (r[10].1 + r[10].2 - r[0].1) as f32;
+        Some((c, span))
+    };
+    let mut found: Vec<(f32, f32, f32)> = Vec::new();
+    for y in (0..h).step_by(2) {
+        let row = runs(w, &|x| dark(x, y));
+        for win in row.windows(11) {
+            let Some((cx, span)) = check(win) else { continue };
+            // Confirm down the column through the centre.
+            let col = runs(h, &|yy| dark(cx as u32, yy));
+            let Some(vert) = col.windows(11).filter_map(check).find(|(cy, vs)| (cy - y as f32).abs() < span / 3.0 && (vs / span - 1.0).abs() < 0.2) else {
+                continue;
+            };
+            // A row off-centre also crosses all the rings; re-centre on the middle row and
+            // column a few times so the spans are true diameters.
+            let (mut cx, mut cy, mut hs, mut vs) = (cx, vert.0, span, vert.1);
+            for _ in 0..3 {
+                let row = runs(w, &|xx| dark(xx, cy as u32));
+                let Some(hc) = row.windows(11).filter_map(check).min_by(|a, b| (a.0 - cx).abs().total_cmp(&(b.0 - cx).abs())) else { break };
+                (cx, hs) = hc;
+                let col = runs(h, &|yy| dark(cx as u32, yy));
+                let Some(vc) = col.windows(11).filter_map(check).min_by(|a, b| (a.0 - cy).abs().total_cmp(&(b.0 - cy).abs())) else { break };
+                (cy, vs) = vc;
+            }
+            // Rings are round: a diagonal through the centre must cross the same pattern too.
+            let diag_len = ((w.min(h)) as f32 * 1.4) as u32;
+            let diag = runs(diag_len, &|i| {
+                let t = i as f32 / std::f32::consts::SQRT_2 - hs;
+                let (px, py) = (cx + t, cy + t);
+                px >= 0.0 && py >= 0.0 && (px as u32) < w && (py as u32) < h && dark(px as u32, py as u32)
+            });
+            let round = diag.windows(11).filter_map(check).any(|(_, ds)| (ds / std::f32::consts::SQRT_2 / hs - 1.0).abs() < 0.2 || (ds / hs - 1.0).abs() < 0.2);
+            if !round {
+                continue;
+            }
+            let x = (hs + vs) / 2.0 / 9.0;
+            if !found.iter().any(|f| (f.0 - cx).abs() < 3.0 * x && (f.1 - cy).abs() < 3.0 * x) {
+                found.push((cx, cy, x));
+            }
+        }
+    }
+    found
 }
 
 /// Report what's readable in the final label, without changing it.
@@ -263,7 +367,7 @@ pub fn regenerate_all(work: &GrayImage, work_scale: u32, bitmap: &mut GrayImage,
         } else if is_linear(sym) {
             regen_linear(h, ws, bitmap, thicker)
         } else if sym == F::MaxiCode {
-            regen_maxicode(h, ws, bitmap)
+            regen_maxicode_sampled(h, work, ws, bitmap).or_else(|first| regen_maxicode(h, ws, bitmap).map_err(|e| format!("{first}; {e}")))
         } else {
             regen_matrix(h, ws, bitmap)
         };
@@ -499,6 +603,189 @@ fn regen_matrix(h: &Hit, ws: f32, bitmap: &mut GrayImage) -> Result<(Rect, u32),
 
 /// MaxiCode is a fixed-size hexagonal symbol, so it can't be snapped to whole-dot modules.
 /// Render it large and resample to the original footprint.
+// ───────────────────────────── MaxiCode ─────────────────────────────
+//
+// zint (through zxing-cpp) can only re-encode MaxiCode modes 4–6: UPS and FedEx labels use
+// modes 2/3 with a structured primary message that the bindings can't pass. So instead of
+// re-encoding, read the symbol's 33 × 30 hexagonal modules straight off the source (the same
+// grid zxing-cpp's MaxiCode reader samples) and redraw them cleanly on the printer's dots.
+// Geometry follows ISO/IEC 16023 as zint draws it, in units of X (hexagon short diameter):
+// symbol 30X wide, 32·(√3/2)X + (2/√3)X ≈ 28.87X tall; three finder rings around a light centre.
+
+const MC_ROWS: usize = 33;
+const MC_COLS: usize = 30;
+const SQRT3_2: f32 = 0.866_025_4;
+const TWO_SQRT3: f32 = 1.154_700_5;
+
+/// Ink bounding box of the MaxiCode inside `region` (work pixels), and its module bits.
+fn maxicode_modules(work: &GrayImage, region: Rect) -> Option<(Rect, Vec<[bool; MC_COLS]>)> {
+    let (ww, wh) = work.dimensions();
+    let grow = (region.2.max(region.3) / 40).max(2);
+    let (x0, y0) = (region.0.saturating_sub(grow), region.1.saturating_sub(grow));
+    let (x1, y1) = ((region.0 + region.2 + grow).min(ww), (region.1 + region.3 + grow).min(wh));
+    let dark = |x: u32, y: u32| work.get_pixel(x, y)[0] < 128;
+    let (mut bx0, mut by0, mut bx1, mut by1) = (u32::MAX, u32::MAX, 0, 0);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if dark(x, y) {
+                bx0 = bx0.min(x);
+                by0 = by0.min(y);
+                bx1 = bx1.max(x);
+                by1 = by1.max(y);
+            }
+        }
+    }
+    if bx1 <= bx0 || by1 <= by0 {
+        return None;
+    }
+    let (w, h) = ((bx1 - bx0 + 1) as f32, (by1 - by0 + 1) as f32);
+    // A MaxiCode is 30X × 28.87X; anything far off isn't one cleanly isolated symbol.
+    let aspect = w / h;
+    if !(0.95..=1.15).contains(&aspect) || w < 60.0 {
+        return None;
+    }
+    let rows = sample_modules(work, (bx0 as f32, by0 as f32), w / MC_COLS as f32);
+    Some(((bx0, by0, bx1 - bx0 + 1, by1 - by0 + 1), rows))
+}
+
+/// Read the module bits of a MaxiCode whose top-left corner is `origin` with module size `x`.
+fn sample_modules(work: &GrayImage, origin: (f32, f32), x: f32) -> Vec<[bool; MC_COLS]> {
+    let (ww, wh) = work.dimensions();
+    let dark = |px: i32, py: i32| work.get_pixel(px.clamp(0, ww as i32 - 1) as u32, py.clamp(0, wh as i32 - 1) as u32)[0] < 128;
+    let k = (x * 0.18).max(1.0) as i32;
+    (0..MC_ROWS)
+        .map(|r| {
+            let mut row = [false; MC_COLS];
+            let cy = origin.1 + (r as f32 * SQRT3_2 + TWO_SQRT3 / 2.0) * x;
+            for (c, cell) in row.iter_mut().enumerate().take(MC_COLS - (r & 1)) {
+                let cx = origin.0 + (c as f32 + if r & 1 == 1 { 1.0 } else { 0.5 }) * x;
+                // Majority of a small cross around the centre, robust to a stray pixel.
+                let d = [(0, 0), (-k, 0), (k, 0), (0, -k), (0, k)].iter().filter(|(dx, dy)| dark(cx as i32 + dx, cy as i32 + dy)).count();
+                *cell = d >= 3;
+            }
+            row
+        })
+        .collect()
+}
+
+/// Decode the MaxiCode whose modules sit at `origin` with size `x` by redrawing them cleanly
+/// and reading the redraw, so print touching the symbol can't confuse the reader.
+fn read_maxi_at(work: &GrayImage, origin: (f32, f32), x: f32) -> Option<(Barcode, Vec<[bool; MC_COLS]>)> {
+    let rows = sample_modules(work, origin, x);
+    let (w, h) = (30.0 * x, (32.0 * SQRT3_2 + TWO_SQRT3) * x);
+    let pad = (4.0 * x).ceil();
+    let mut clean = GrayImage::from_pixel((w + 2.0 * pad) as u32, (h + 2.0 * pad) as u32, Luma([255]));
+    draw_maxicode(&mut clean, (pad, pad), x, &rows);
+    read(&clean, &[F::MaxiCode]).into_iter().next().map(|b| (b, rows))
+}
+
+/// Grid candidates for the MaxiCode inside `region` (work pixels), best first: the ink
+/// outline when the symbol stands alone, then the bullseye centre at a range of module sizes
+/// (the rings' measured size is only good to a few percent).
+fn maxi_candidates(work: &GrayImage, region: Rect) -> Vec<((f32, f32), f32)> {
+    let mut out = Vec::new();
+    let grow = region.2.max(region.3) / 8;
+    let (x0, y0) = (region.0.saturating_sub(grow), region.1.saturating_sub(grow));
+    let (cw, ch) = ((region.2 + 2 * grow).min(work.width() - x0), (region.3 + 2 * grow).min(work.height() - y0));
+    let crop = imageops::crop_imm(work, x0, y0, cw, ch).to_image();
+    let eye = bullseyes(&crop).into_iter().next().map(|(cx, cy, x)| (x0 as f32 + cx, y0 as f32 + cy, x));
+    let half_h = |x: f32| (32.0 * SQRT3_2 + TWO_SQRT3) * x / 2.0;
+    if let Some((b, _)) = maxicode_modules(work, region) {
+        let x = b.2 as f32 / MC_COLS as f32;
+        if std::env::var_os("SHIPPINGLABELCRAFT_DEBUG").is_some() {
+            eprintln!("maxi bbox {b:?} x {x} -> centre ({}, {}); eye {eye:?}", b.0 as f32 + 14.5 * x, b.1 as f32 + half_h(x));
+        }
+        let consistent = eye.is_none_or(|(cx, cy, _)| {
+            (b.0 as f32 + 14.5 * x - cx).abs() < 0.75 * x && (b.1 as f32 + half_h(x) - cy).abs() < 0.75 * x
+        });
+        if consistent {
+            out.push(((b.0 as f32, b.1 as f32), x));
+        }
+    }
+    if let Some((cx, cy, xg)) = eye {
+        for i in 0..=12 {
+            // 1.00, 1.01, 0.99, 1.02, 0.98 … ±6%
+            let step = ((i + 1) / 2) as f32 * if i % 2 == 1 { 0.01 } else { -0.01 };
+            let x = xg * (1.0 + step);
+            out.push(((cx - 14.5 * x, cy - half_h(x)), x));
+        }
+    }
+    out
+}
+
+/// Draw a MaxiCode from its module bits at `origin` (output pixels) with module size `x`.
+/// Every hexagon uses the same pixel stamp, so they all print identically.
+fn draw_maxicode(bm: &mut GrayImage, origin: (f32, f32), x: f32, rows: &[[bool; MC_COLS]]) {
+    let (bw, bh) = bm.dimensions();
+    let mut put = |px: i32, py: i32| {
+        if px >= 0 && py >= 0 && (px as u32) < bw && (py as u32) < bh {
+            bm.put_pixel(px as u32, py as u32, Luma([0]));
+        }
+    };
+    // Pointy-top hexagon, under full size so thermal bleed doesn't merge neighbours.
+    // Leaves about a dot between neighbours at 203 dpi, so they stay separate once printed.
+    let a = x * 0.5 * 0.9;
+    let b = a * TWO_SQRT3;
+    let reach = b.ceil() as i32 + 1;
+    let mut stamp = Vec::new();
+    for dy in -reach..=reach {
+        for dx in -reach..=reach {
+            let (fx, fy) = (dx as f32, dy as f32);
+            if fx.abs() <= a && fy.abs() <= b - fx.abs() / 3f32.sqrt() {
+                stamp.push((dx, dy));
+            }
+        }
+    }
+    for (r, row) in rows.iter().enumerate() {
+        let cy = origin.1 + (r as f32 * SQRT3_2 + TWO_SQRT3 / 2.0) * x;
+        for (c, &on) in row.iter().enumerate().take(MC_COLS - (r & 1)) {
+            if on {
+                let cx = origin.0 + (c as f32 + if r & 1 == 1 { 1.0 } else { 0.5 }) * x;
+                let (ix, iy) = (cx.floor() as i32, cy.floor() as i32);
+                for &(dx, dy) in &stamp {
+                    put(ix + dx, iy + dy);
+                }
+            }
+        }
+    }
+    // Finder: three dark rings (centre-line diameters as zint draws them) around a light centre.
+    let incr = (9.0 - TWO_SQRT3) / 5.0;
+    let half = incr / 4.0 * x;
+    let (bx, by) = (origin.0 + 14.5 * x, origin.1 + (32.0 * SQRT3_2 + TWO_SQRT3) * x / 2.0);
+    let rings: Vec<f32> = [5.0, 3.0, 1.0].iter().map(|k| (TWO_SQRT3 + incr * k - incr / 2.0) / 2.0 * x).collect();
+    let outer = (rings[0] + half).ceil() as i32 + 1;
+    for dy in -outer..=outer {
+        for dx in -outer..=outer {
+            let (px, py) = (bx.floor() as i32 + dx, by.floor() as i32 + dy);
+            let d = ((px as f32 + 0.5 - bx).powi(2) + (py as f32 + 0.5 - by).powi(2)).sqrt();
+            if rings.iter().any(|&r| (d - r).abs() <= half) {
+                put(px, py);
+            }
+        }
+    }
+}
+
+fn regen_maxicode_sampled(h: &Hit, work: &GrayImage, ws: f32, bitmap: &mut GrayImage) -> Result<(Rect, u32), String> {
+    let (bw, bh) = bitmap.dimensions();
+    let r = bbox(&h.quad, 1.0, work.width(), work.height());
+    let want = signature(&h.b);
+    let ((o, wx), rows) = maxi_candidates(work, r)
+        .into_iter()
+        .find_map(|(o, x)| read_maxi_at(work, o, x).filter(|(b, _)| want.same_payload(&signature(b))).map(|(_, rows)| ((o, x), rows)))
+        .ok_or("couldn't read the symbol's grid")?;
+    // Same footprint on the output, in output pixels.
+    let (ox, oy) = (o.0.max(0.0) / ws, o.1.max(0.0) / ws);
+    let x = wx / ws;
+    if x < 3.0 {
+        return Err("modules too small to redraw".into());
+    }
+    let (fw, fh) = ((30.0 * x).ceil() as u32 + 2, ((32.0 * SQRT3_2 + TWO_SQRT3) * x).ceil() as u32 + 2);
+    let (ex, ey) = ((ox as u32).min(bw - 1), (oy as u32).min(bh - 1));
+    let out = (ex, ey, fw.min(bw - ex), fh.min(bh - ey));
+    replace_verified(bitmap, out, 24, &signature(&h.b), |bm| draw_maxicode(bm, (ox, oy), x, &rows))?;
+    Ok((out, x.round() as u32))
+}
+
 fn regen_maxicode(h: &Hit, ws: f32, bitmap: &mut GrayImage) -> Result<(Rect, u32), String> {
     let (bw, bh) = bitmap.dimensions();
     let region = bbox(&h.quad, ws, bw, bh);
